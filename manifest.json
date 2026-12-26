@@ -1,0 +1,17 @@
+{
+  "name": "记忆库",
+  "short_name": "记忆库",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#151411",
+  "theme_color": "#151411",
+  "description": "简洁的个人随手记前端（不含任何个人数据，直连用户私有 GitHub 仓库）",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
