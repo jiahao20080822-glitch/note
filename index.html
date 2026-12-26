@@ -106,6 +106,31 @@
   .entry .meta { font-size: 0.76rem; color: var(--gold); margin-bottom: 4px; }
   .entry pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 0.9rem; }
   .hint { font-size: 0.78rem; color: var(--muted); margin-top: 8px; }
+  .tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 6px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 4px;
+    margin-bottom: 14px;
+  }
+  .tab-btn {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    padding: 9px 8px;
+    border-radius: 9px;
+    font-size: 0.9rem;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .tab-btn.active { background: var(--gold-soft); color: var(--gold); font-weight: 600; }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+  .toggle-lbl { display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; color: var(--muted); margin-left: auto; cursor: pointer; }
+  .toggle-lbl input { width: auto; }
 </style>
 </head>
 <body>
@@ -137,6 +162,12 @@
     </details>
   </div>
 
+  <div class="tabs">
+    <button class="tab-btn active" onclick="switchTab('write', this)">✍️ 随手记</button>
+    <button class="tab-btn" onclick="switchTab('capsule', this)">💊 多 AI 胶囊</button>
+  </div>
+
+  <div class="tab-panel active" id="panel-write">
   <div class="card">
     <h2><span>✍️ 今日随手记</span><span id="todayTxt" style="font-size:0.8rem;color:var(--muted);font-weight:400;"></span></h2>
     <div class="chips">
@@ -160,6 +191,35 @@
   <div class="card">
     <h2><span>📖 今日已写</span><button class="ghost" style="padding:5px 11px;font-size:0.8rem;" onclick="loadToday()">刷新</button></h2>
     <div id="todayList"><p class="hint">配置完成后点右上角“刷新”查看今天在私有库里的记录。</p></div>
+  </div>
+  </div>
+
+  <div class="tab-panel" id="panel-capsule">
+    <div class="card">
+      <h2><span>💊 生成领域记忆胶囊</span></h2>
+      <div class="chips" style="margin-bottom:8px;">
+        <button class="chip" onclick="loadMobileCapsule('core')">懂我简介</button>
+        <button class="chip" onclick="loadMobileCapsule('study')">学习与保研</button>
+        <button class="chip" onclick="loadMobileCapsule('love')">感情志</button>
+        <button class="chip" onclick="loadMobileCapsule('fitness')">健身</button>
+        <button class="chip" onclick="loadMobileCapsule('memories')">人生回忆</button>
+        <label class="toggle-lbl"><input type="checkbox" id="mobIncludePrivate" checked /> 包含私密</label>
+      </div>
+      <textarea id="mobCapsuleOut" readonly placeholder="点上面按钮，直接从 GitHub 私有库拉取并拼好胶囊…" style="min-height:210px;font-size:0.86rem;"></textarea>
+      <div class="btns">
+        <button class="primary" onclick="copyMobCapsule()">一键复制给 AI</button>
+      </div>
+      <div id="capStatus" class="status"></div>
+    </div>
+
+    <div class="card">
+      <h2><span>📥 外部 AI 聊后回流</span></h2>
+      <textarea id="mobInbox" placeholder="把 ChatGPT / Gemini / Grok 对话结尾的总结粘贴到这里，直接存入 05_Memory/inbox/YYYY-MM-DD_回流.md…" style="min-height:110px;"></textarea>
+      <div class="btns">
+        <button class="primary" onclick="pushInbox()">存入回流箱</button>
+      </div>
+      <div id="inboxStatus" class="status"></div>
+    </div>
   </div>
 </div>
 
@@ -332,6 +392,145 @@ async function loadToday() {
     loadToday();
   }
 })();
+
+function switchTab(name, btn) {
+  document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+  btn.classList.add('active');
+  document.getElementById('panel-' + name).classList.add('active');
+}
+
+function splitFm(raw) {
+  const m = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  if (!m) return { fm: '', body: raw };
+  return { fm: m[1], body: raw.slice(m[0].length) };
+}
+
+function stripPriv(body) {
+  return body.replace(/<!--\s*private\s*-->[\s\S]*?<!--\s*\/private\s*-->/gi, '').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function isPriv(fm, rel) {
+  if (rel.startsWith('06_Love/')) return true;
+  if (/^visibility:\s*private\b/im.test(fm)) return true;
+  if (rel.startsWith('02_Core/') && !/^visibility:\s*shareable\b/im.test(fm)) return true;
+  return false;
+}
+
+async function listRepoMd(cfg) {
+  const url = `https://api.github.com/repos/${cfg.repo}/git/trees/${encodeURIComponent(cfg.branch)}?recursive=1`;
+  const r = await fetch(url, { headers: ghHeaders(cfg.token) });
+  if (!r.ok) throw new Error(`读取目录失败 HTTP ${r.status}`);
+  const d = await r.json();
+  return (d.tree || []).filter(t => t.type === 'blob' && t.path.endsWith('.md')).map(t => t.path);
+}
+
+async function loadMobileCapsule(domain) {
+  const cfg = getCfg();
+  const st = document.getElementById('capStatus');
+  if (!cfg.repo || !cfg.token) {
+    document.getElementById('cfgDetails').open = true;
+    st.textContent = '请先配置 GitHub 仓库与 Token。';
+    st.className = 'status err';
+    return;
+  }
+  const incPriv = document.getElementById('mobIncludePrivate').checked;
+  st.textContent = '正在从 GitHub 私有库拉取胶囊…';
+  st.className = 'status';
+  try {
+    const allPaths = await listRepoMd(cfg);
+    let targets = [];
+    if (domain === 'core') {
+      targets = allPaths.filter(p => p === '02_Core/NOW.md' || p === '02_Core/PROFILE.md');
+      const tls = allPaths.filter(p => p.startsWith('05_Memory/timeline/')).sort();
+      if (tls.length) targets.push(tls[tls.length - 1]);
+    } else if (domain === 'study') {
+      targets = allPaths.filter(p => p === '02_Core/NOW.md' || p.startsWith('04_Plans/01_学业与保研/') || p === '04_Plans/03_目标与习惯/目标与路线图.md');
+    } else if (domain === 'love') {
+      targets = allPaths.filter(p => p === '02_Core/PROFILE.md' || p.startsWith('06_Love/') || (p.startsWith('03_People/') && !p.endsWith('_人物索引.md')));
+    } else if (domain === 'fitness') {
+      targets = allPaths.filter(p => p.startsWith('04_Plans/02_身体与身心/'));
+    } else if (domain === 'memories') {
+      targets = allPaths.filter(p => p.startsWith('01_Chapters/'));
+    }
+
+    const fetched = await Promise.all(targets.map(async p => {
+      const f = await getFile(cfg, p);
+      return f ? { path: p, raw: f.content } : null;
+    }));
+
+    const parts = [
+      `# LifeVault 记忆胶囊 · ${domain}`,
+      '',
+      '请基于以下真实背景与我自然对话；保持真诚、不灌鸡汤、不编造未提及的事实。',
+      '',
+    ];
+    let count = 0;
+    for (const item of fetched) {
+      if (!item) continue;
+      const { fm, body } = splitFm(item.raw);
+      if (!incPriv && isPriv(fm, item.path)) continue;
+      const clean = (incPriv ? body : stripPriv(body)).trim();
+      if (!clean) continue;
+      parts.push('---', '', `## 来源：${item.path}`, '', clean, '');
+      count++;
+    }
+    const out = parts.join('\n').trim();
+    document.getElementById('mobCapsuleOut').value = out;
+    st.textContent = `已生成（${count} 份笔记 · ${out.length} 字），点下方即可复制。`;
+    st.className = 'status ok';
+  } catch (e) {
+    st.textContent = String(e);
+    st.className = 'status err';
+  }
+}
+
+async function copyMobCapsule() {
+  const txt = document.getElementById('mobCapsuleOut').value;
+  if (!txt) return;
+  await navigator.clipboard.writeText(txt);
+  const st = document.getElementById('capStatus');
+  st.textContent = '已复制到剪贴板，快去粘给 AI 吧！';
+  st.className = 'status ok';
+}
+
+async function pushInbox() {
+  const cfg = getCfg();
+  const st = document.getElementById('inboxStatus');
+  if (!cfg.repo || !cfg.token) {
+    document.getElementById('cfgDetails').open = true;
+    st.textContent = '请先配置 GitHub 仓库与 Token。';
+    st.className = 'status err';
+    return;
+  }
+  const text = document.getElementById('mobInbox').value.trim();
+  if (!text) { st.textContent = '先粘贴点内容吧。'; st.className = 'status err'; return; }
+  const today = localDateStr();
+  const time = localTimeStr();
+  const path = `05_Memory/inbox/${today}_回流.md`;
+  st.textContent = '正在存入回流箱…';
+  st.className = 'status';
+  try {
+    const existing = await getFile(cfg, path);
+    const entry = `\n## ${today} ${time}（来源：手机端外部 AI）\n\n${text}\n`;
+    const newContent = existing ? (existing.content.trimEnd() + '\n' + entry) : entry.trimStart();
+    const url = `https://api.github.com/repos/${cfg.repo}/contents/${encodePath(path)}`;
+    const payload = {
+      message: `mobile: inbox return ${today} ${time}`,
+      content: b64EncodeUtf8(newContent),
+      branch: cfg.branch,
+    };
+    if (existing) payload.sha = existing.sha;
+    const r = await fetch(url, { method: 'PUT', headers: ghHeaders(cfg.token), body: JSON.stringify(payload) });
+    if (!r.ok) throw new Error(`写入失败 HTTP ${r.status}`);
+    document.getElementById('mobInbox').value = '';
+    st.textContent = `已安全存入 ${path}！`;
+    st.className = 'status ok';
+  } catch (e) {
+    st.textContent = String(e);
+    st.className = 'status err';
+  }
+}
 </script>
 </body>
 </html>
